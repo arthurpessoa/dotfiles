@@ -9,14 +9,30 @@ local M = {}
 
 -- How often the CPU/memory sample is taken. Sampling costs a process launch,
 -- so it is deliberately much slower than the status tick.
-local SYSINFO_POLL_SECONDS = 10
+--
+-- It costs much more than a launch. Measured on this machine: the pwsh spawn is
+-- 373ms and the Win32_Processor query another 1158ms, because LoadPercentage is
+-- defined as an average over a sampling window and the WMI provider sleeps out
+-- that window before answering. There is no cheap instantaneous CPU percent on
+-- Windows -- Win32_PerfFormattedData_PerfOS_Processor measured worse still, at
+-- 6.1s for the first call -- so the fix is to ask less often rather than to ask
+-- differently. At 10s this segment alone was holding ~15% of a core to render
+-- two numbers; 30s is well inside how fast a glanceable load readout has to be.
+local SYSINFO_POLL_SECONDS = 30
 
 -- agent-deck reads each pane's scrollback to tell working from waiting, so it
 -- runs far slower than the status tick as well. It is not cheap: update_pane
 -- pulls a hundred lines out of the pane, strips ANSI from them and runs the
 -- pattern set over the result, per pane, on the GUI thread. Half a second of
 -- that against a pane streaming output is felt as input lag.
-local AGENT_POLL_SECONDS = 2.0
+-- The cost is per pane, so it is a workspace full of agents that feels it, not
+-- one busy pane: a window of eight Claude panes was running eight of those
+-- scans every 2s on the GUI thread. The states this drives are "working",
+-- "waiting" and "idle", which a human reads at a glance and none of which turn
+-- over in under a second, so the poll can be slower than the eye without the
+-- segment ever looking stale. agent-deck's own transitions still arrive
+-- promptly through the OSC user var, which is not on this clock.
+local AGENT_POLL_SECONDS = 5.0
 local agent_polled_at = -math.huge
 
 -- How often a sample file is re-read. The samples themselves are written by

@@ -26,10 +26,9 @@ describe("platform.detect", function()
     assert_true(platform.detect("x86_64-unknown-linux-gnu").nvim_config_dir:find(".config", 1, true) ~= nil)
   end)
 
-  it("gives windows an acrylic backdrop", function()
+  it("gives windows no backdrop, so DWM never blurs behind the window", function()
     local p = platform.detect("x86_64-pc-windows-msvc")
-    assert_eq(p.backdrop.key, "win32_system_backdrop")
-    assert_eq(p.backdrop.value, "Acrylic")
+    assert_nil(p.backdrop)
   end)
 
   it("gives macos a background blur backdrop", function()

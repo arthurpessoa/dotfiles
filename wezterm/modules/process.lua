@@ -37,8 +37,17 @@ M.MAX_DEPTH = 16
 -- per tab (the name and the busy marker) on every tab-bar repaint -- so a
 -- three-tab window was taking around a hundred and sixty snapshots per 120ms
 -- tick, on the GUI thread, which is what stalls the window while a pane is
--- spawning children. One walk per pane per second is enough for a tab title.
-M.CACHE_SECONDS = 1.0
+-- spawning children.
+--
+-- One second was still too fast for what this feeds. The snapshot is over the
+-- whole system, so its cost tracks the machine's process count and not the
+-- window's: measured at 345 live processes, with sixteen of them Claude's, and
+-- a Claude pane's tree is pwsh -> claude -> {bash, node} deep, so a resolve is
+-- three or four of those. Against a 250ms status tick that is thirty-odd
+-- full-table snapshots a second across a workspace. What they produce is a tab
+-- title and a busy dot, neither of which is wrong for being three seconds late,
+-- and both of which change on a scale of minutes.
+M.CACHE_SECONDS = 3.0
 
 -- Panes come and go; the table is wiped rather than swept, since it is rebuilt
 -- from one walk each and is only ever a few dozen entries.

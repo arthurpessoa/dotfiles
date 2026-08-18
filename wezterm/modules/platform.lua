@@ -44,7 +44,14 @@ function M.detect(triple)
       temp_dir = env("TEMP", home),
       nvim_config_dir = env("LOCALAPPDATA", home) .. "\\nvim",
       shell_cmd = function(command) return M.shell_cmd("windows", command) end,
-      backdrop = { key = "win32_system_backdrop", value = "Acrylic" },
+      -- No backdrop on Windows. win32_system_backdrop = "Acrylic" hands the
+      -- window to DWM, which then blurs everything behind it on every frame --
+      -- and the effect only shows through a transparent window background, so
+      -- it was being paid for in full and then hidden behind an opacity of
+      -- 0.97. Opaque is both the faster answer and the one that looks like what
+      -- was actually on screen. macOS keeps its blur below: that path is a much
+      -- cheaper compositor primitive and is not what this machine runs.
+      backdrop = nil,
       sysinfo_command = WINDOWS_SYSINFO,
     }
   end
