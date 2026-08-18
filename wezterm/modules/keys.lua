@@ -37,6 +37,20 @@ function M.build(mod_primary)
 
   table.insert(list, { key = "v", mods = mod_primary, action = split("beside") })
   table.insert(list, { key = "h", mods = mod_primary, action = split("below") })
+
+  -- Paste. WezTerm puts this on CTRL+SHIFT+V, which the split above has taken,
+  -- and everything else it ships is unusable here: SUPER+V is Windows' own
+  -- clipboard history, and SHIFT+Insert and the middle button both paste the
+  -- primary selection rather than the clipboard. That left the config with no
+  -- working way to paste at all.
+  --
+  -- CTRL+V is not free. It reaches the pane as ^V, which is literal-next in
+  -- readline and visual block in Neovim, and binding it here takes both away.
+  -- Neovim's documented stand-in for CTRL+V is CTRL+Q -- which this config
+  -- swallows as the leader -- so visual block needs a mapping of its own on the
+  -- Neovim side rather than the fallback vim expects to be there.
+  table.insert(list, { key = "v", mods = "CTRL",
+    action = wezterm.action.PasteFrom("Clipboard") })
   table.insert(list, { key = "t", mods = mod_primary,
     action = wezterm.action.SpawnTab("CurrentPaneDomain") })
   table.insert(list, { key = "[", mods = mod_primary,

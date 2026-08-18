@@ -67,6 +67,24 @@ describe("keys.build", function()
       assert_eq(find(list, k, "CTRL"), nil)
     end
   end)
+
+  -- The one plain CTRL key this config does take, and it is taken deliberately:
+  -- the split on CTRL+SHIFT+V sits where WezTerm's own paste would be, so
+  -- without this there is no binding that pastes the clipboard at all.
+  it("pastes the clipboard on plain CTRL v", function()
+    local list = keys.build("CTRL|SHIFT")
+    local entry = find(list, "v", "CTRL")
+    assert_true(entry ~= nil, "missing CTRL v paste")
+    assert_eq(entry.action.__action, "PasteFrom")
+    -- Not PrimarySelection: that is the one thing the surviving default
+    -- bindings already did, and it is not what CTRL+V is expected to paste.
+    assert_eq(entry.action.arg, "Clipboard")
+  end)
+
+  it("keeps the split on the primary modifier, not on plain CTRL", function()
+    local list = keys.build("CTRL|SHIFT")
+    assert_eq(performed(find(list, "v", "CTRL|SHIFT")), "SplitHorizontal")
+  end)
 end)
 
 -- The plugin handles cannot be exercised for real here, so apply() is checked
