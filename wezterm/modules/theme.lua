@@ -49,10 +49,11 @@ function M.apply(config, plugins, platform)
 
   -- Per pane, and a workspace of agent panes is a lot of panes: at 100000 this
   -- was most of the ~1GB the GUI process was holding. It is also what agent-deck
-  -- reads from on every poll. 20000 is still a long session's worth of output,
+  -- reads from on every poll. 10000 is still a long session's worth of output,
   -- and anything genuinely worth keeping gets piped to a file rather than
-  -- scrolled to.
-  config.scrollback_lines = 20000
+  -- scrolled to. It went 20000 -> 10000 for the same reason it left 100000:
+  -- the cost is paid once per pane, and agent workspaces hold many of them.
+  config.scrollback_lines = 10000
   config.audible_bell = "Disabled"
   config.default_prog = platform.default_prog
 
