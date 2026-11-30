@@ -88,15 +88,18 @@ end
 -- the one that raises the activity notifications, would be skipped with it.
 -- A failure is logged once per sample rather than on every poll: unguarded,
 -- one unresolvable program name filled a 16MB log in five days.
-local function poll(entry, platform, interval, command)
+--
+-- `argv` is the full command line, redirection to entry.path included. With
+-- `may_spawn` false the poll only reads what is already on disk.
+local function poll(entry, interval, argv, may_spawn)
   local now = now_seconds()
-  if now - entry.polled_at >= interval then
+  if may_spawn ~= false and now - entry.polled_at >= interval then
     entry.polled_at = now
-    local ok, err = pcall(wezterm.background_child_process,
-      platform.shell_cmd(string.format('%s > "%s" 2>&1', command, entry.path)))
+    local ok, err = pcall(wezterm.background_child_process, argv)
     if not ok and not entry.spawn_failed then
       entry.spawn_failed = true
-      wezterm.log_error(string.format("bar: could not start a sample (%s): %s", command, tostring(err)))
+      wezterm.log_error(string.format("bar: could not start a sample (%s): %s",
+        table.concat(argv, " "), tostring(err)))
     end
   end
   if now - (entry.read_at or -math.huge) >= READ_SECONDS then
@@ -117,9 +120,30 @@ local function pane_cwd(pane)
   return (path:gsub("^/(%a:)", "%1"))
 end
 
-local function refresh_git(state, platform, cwd)
+-- Which repository a directory belongs to does not change from one tick to
+-- the next, so the walk up to .git is remembered for a while rather than
+-- repeated eight times a second.
+local ROOT_SECONDS = 30
+
+local function repo_root(state, cwd, now)
+  state.git_roots = state.git_roots or {}
+  local known = state.git_roots[cwd]
+  if known and now - known.at < ROOT_SECONDS then return known.root end
+  local root = git.find_root(cwd)
+  state.git_roots[cwd] = { root = root, at = now }
+  return root
+end
+
+-- The poll is keyed on the repository root, so every subdirectory of one
+-- repository shares one poll, and it only spawns for the focused window: an
+-- unfocused window keeps showing its last reading, and the segment catches up
+-- within one interval of the window being focused again. Outside a repository
+-- there is nothing to poll and nothing is spawned.
+local function refresh_git(state, platform, cwd, focused)
   if not cwd then return nil end
-  local key = git.repo_key(cwd)
+  local root = repo_root(state, cwd, now_seconds())
+  if not root then return nil end
+  local key = git.repo_key(root)
   local entry = state.git[key]
 
   if not entry then
@@ -133,10 +157,9 @@ local function refresh_git(state, platform, cwd)
     state.git[key] = entry
   end
 
-  -- `git -C` rather than `cd <dir> && git`: one command, no shell chaining, and
-  -- no chance of a bracket in the path being read as a glob by Set-Location.
-  local text = poll(entry, platform, git.POLL_SECONDS,
-    string.format('git -C "%s" status --porcelain=v2 --branch', cwd))
+  -- `git -C` rather than `cd <dir> && git`: one command and no shell chaining.
+  -- The command line itself, cmd.exe on Windows, is platform.lua's.
+  local text = poll(entry, git.POLL_SECONDS, platform.git_status_cmd(root, entry.path), focused)
 
   -- Only a reading that carries a branch header counts. The file is truncated
   -- the instant the poll starts, so a read can land on an empty or half-written
@@ -158,7 +181,8 @@ local function refresh_sysinfo(platform)
   if not platform.sysinfo_command then return nil end
   sysinfo.path = sysinfo.path or (platform.temp_dir .. "/wezterm-sysinfo")
 
-  local text = poll(sysinfo, platform, SYSINFO_POLL_SECONDS, platform.sysinfo_command)
+  local text = poll(sysinfo, SYSINFO_POLL_SECONDS,
+    platform.shell_cmd(string.format('%s > "%s" 2>&1', platform.sysinfo_command, sysinfo.path)))
   -- The file is empty for as long as the sample takes to run, which is most of
   -- a second; keep the last reading rather than blinking the section out.
   local cpu, ram = (text or ""):match("([%d%.]+)%s*\r?\n%s*([%d%.]+)")
@@ -347,9 +371,10 @@ function M.apply(config, plugins, platform, state)
       tabline_a = { "mode" },
       tabline_b = { "workspace" },
       tabline_c = {
-        function(_window, pane)
+        function(window, pane)
           local cwd = pane_cwd(pane)
-          local segment = git.render(refresh_git(state, platform, cwd))
+          local focused = window ~= nil and window:is_focused()
+          local segment = git.render(refresh_git(state, platform, cwd, focused))
           if not segment then return "" end
           return wezterm.format({
             { Foreground = { Color = segment.color } },

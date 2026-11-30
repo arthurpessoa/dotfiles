@@ -71,6 +71,39 @@ function M.render(info)
   return { text = table.concat(parts, "  "), color = color }
 end
 
+local function file_exists(path)
+  local handle = io.open(path, "rb")
+  if not handle then return false end
+  handle:close()
+  return true
+end
+
+-- Swapped out by the specs; everything else probes the disk.
+M.exists = file_exists
+
+-- The top of the repository cwd is in, or nil outside one. It is found by
+-- walking up looking for .git/HEAD (or a .git file, which is what a worktree
+-- or a submodule has), so a directory that is not a repository costs a few
+-- file opens instead of a git process that only ever answers "not a git
+-- repository" -- which is what the poll used to spawn there every 4s. Keying
+-- the poll on the root rather than on cwd also means the subdirectories of one
+-- repository share a single poll.
+function M.find_root(cwd, exists)
+  exists = exists or M.exists
+  if not cwd or cwd == "" then return nil end
+
+  local dir = cwd:gsub("[/\\]+$", "")
+  for _ = 1, 64 do
+    if exists(dir .. "/.git/HEAD") or exists(dir .. "/.git") then
+      return dir
+    end
+    local parent = dir:match("^(.*)[/\\][^/\\]*$")
+    if not parent or parent == dir then return nil end
+    dir = parent
+  end
+  return nil
+end
+
 function M.repo_key(cwd)
   local hash = 5381
   for i = 1, #cwd do

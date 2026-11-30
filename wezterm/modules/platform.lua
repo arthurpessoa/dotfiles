@@ -42,6 +42,19 @@ local function file_exists(path)
   return true
 end
 
+-- The first of `candidates` that exists, then `<name>.exe` in each PATH
+-- directory, then the bare name. Installer locations come before PATH because
+-- they do not depend on it at all.
+local function find_program(name, candidates, exists, getenv)
+  for dir in (getenv("PATH") or ""):gmatch("[^;]+") do
+    table.insert(candidates, (dir:gsub("[\\/]+$", "")) .. "\\" .. name .. ".exe")
+  end
+  for _, path in ipairs(candidates) do
+    if exists(path) then return path end
+  end
+  return name
+end
+
 -- PowerShell 7, by absolute path. A bare "pwsh" is resolved against the PATH
 -- wezterm-gui inherited, and that is whatever Explorer had when the shortcut
 -- was clicked: on this machine it does not include PowerShell 7, and every
@@ -50,10 +63,9 @@ end
 -- interactive shell had the same fault, which is what local.lua's absolute
 -- default_prog was papering over.
 --
--- The installer locations come first because they do not depend on PATH at
--- all; PATH is still walked afterwards, since it is what a non-standard install
--- relies on. Windows PowerShell 5.1 is deliberately not a fallback: its `>`
--- writes UTF-16, which the sample parsers would read as noise.
+-- PATH is still walked after the installer locations, since it is what a
+-- non-standard install relies on. Windows PowerShell 5.1 is deliberately not a
+-- fallback: its `>` writes UTF-16, which the sample parsers would read as noise.
 function M.find_pwsh(exists, getenv)
   exists = exists or file_exists
   getenv = getenv or os.getenv
@@ -68,14 +80,63 @@ function M.find_pwsh(exists, getenv)
   if home then
     table.insert(candidates, home .. "\\scoop\\apps\\pwsh\\current\\pwsh.exe")
   end
-  for dir in (getenv("PATH") or ""):gmatch("[^;]+") do
-    table.insert(candidates, (dir:gsub("[\\/]+$", "")) .. "\\pwsh.exe")
-  end
+  return find_program("pwsh", candidates, exists, getenv)
+end
 
-  for _, path in ipairs(candidates) do
-    if exists(path) then return path end
+-- git, by absolute path, for the same reason as pwsh: the PATH wezterm-gui
+-- inherited cannot be trusted to have it.
+function M.find_git(exists, getenv)
+  exists = exists or file_exists
+  getenv = getenv or os.getenv
+
+  local candidates = {}
+  local program_files = getenv("ProgramFiles")
+  if program_files then
+    table.insert(candidates, program_files .. "\\Git\\cmd\\git.exe")
   end
-  return "pwsh"
+  local local_app_data = getenv("LOCALAPPDATA")
+  if local_app_data then
+    table.insert(candidates, local_app_data .. "\\Programs\\Git\\cmd\\git.exe")
+  end
+  local home = getenv("USERPROFILE")
+  if home then
+    table.insert(candidates, home .. "\\scoop\\apps\\git\\current\\cmd\\git.exe")
+  end
+  return find_program("git", candidates, exists, getenv)
+end
+
+-- The git poll's command line, as an argv. On Windows it goes through cmd.exe
+-- rather than pwsh: the poll is the one sample that runs every few seconds,
+-- and pwsh took 373ms of CPU just to start, against a few milliseconds for
+-- cmd. Two things about cmd shape the argv:
+--
+--   * Every token is its own argument. The spawner then quotes a path with
+--     spaces plainly; one string holding the whole line would have its inner
+--     quotes escaped as \", which cmd does not understand.
+--   * The line starts with `call`. cmd /c strips the first and the last quote
+--     of a line that begins with one, which would tear a quoted git path
+--     apart; `call` runs the same program without the line starting there.
+--
+-- cmd still expands %NAME% inside quotes, so a directory whose name holds a
+-- matching pair of percent signs would be mangled; no repository here does.
+--
+-- --no-optional-locks keeps the background status from refreshing the index,
+-- which takes index.lock and can make the user's own commit fail on a lock it
+-- did not take.
+local function sh_quote(text)
+  return "'" .. text:gsub("'", "'\\''") .. "'"
+end
+
+function M.git_status_cmd(os_name, dir, out_path, programs)
+  if os_name == "windows" then
+    return {
+      programs.cmd, "/d", "/c", "call", programs.git,
+      "--no-optional-locks", "-C", dir, "status", "--porcelain=v2", "--branch",
+      ">", out_path, "2>&1",
+    }
+  end
+  return { "sh", "-c", string.format("git --no-optional-locks -C %s status --porcelain=v2 --branch > %s 2>&1",
+    sh_quote(dir), sh_quote(out_path)) }
 end
 
 -- `exists` and `getenv` are only ever passed by the specs; the real config
@@ -85,6 +146,10 @@ function M.detect(triple, exists, getenv)
 
   if triple:find("windows", 1, true) then
     local pwsh = M.find_pwsh(exists, getenv)
+    local programs = {
+      git = M.find_git(exists, getenv),
+      cmd = (getenv or os.getenv)("ComSpec") or (env("SystemRoot", "C:\\Windows") .. "\\System32\\cmd.exe"),
+    }
     return {
       os = "windows",
       default_prog = { pwsh, "-NoLogo" },
@@ -92,6 +157,7 @@ function M.detect(triple, exists, getenv)
       temp_dir = env("TEMP", home),
       nvim_config_dir = env("LOCALAPPDATA", home) .. "\\nvim",
       shell_cmd = function(command) return M.shell_cmd("windows", command, pwsh) end,
+      git_status_cmd = function(dir, out_path) return M.git_status_cmd("windows", dir, out_path, programs) end,
       -- No backdrop on Windows. win32_system_backdrop = "Acrylic" hands the
       -- window to DWM, which then blurs everything behind it on every frame --
       -- and the effect only shows through a transparent window background, so
@@ -112,6 +178,7 @@ function M.detect(triple, exists, getenv)
     temp_dir = env("TMPDIR", "/tmp"),
     nvim_config_dir = home .. "/.config/nvim",
     shell_cmd = function(command) return M.shell_cmd(os_name, command) end,
+    git_status_cmd = function(dir, out_path) return M.git_status_cmd(os_name, dir, out_path) end,
     backdrop = os_name == "macos" and { key = "macos_window_background_blur", value = 30 } or nil,
     sysinfo_command = nil,
   }

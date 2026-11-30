@@ -141,3 +141,92 @@ describe("platform.current", function()
     assert_eq(p.os, "macos")
   end)
 end)
+
+describe("platform.find_git", function()
+  local function env(values)
+    return function(name) return values[name] end
+  end
+
+  local function only(path)
+    return function(candidate) return candidate == path end
+  end
+
+  it("finds Git for Windows under Program Files", function()
+    local path = "C:\\Program Files\\Git\\cmd\\git.exe"
+    assert_eq(platform.find_git(only(path), env({ ProgramFiles = "C:\\Program Files" })), path)
+  end)
+
+  it("finds a scoop install under the home directory", function()
+    local path = "C:\\Users\\a\\scoop\\apps\\git\\current\\cmd\\git.exe"
+    assert_eq(platform.find_git(only(path), env({ USERPROFILE = "C:\\Users\\a" })), path)
+  end)
+
+  it("falls back to the bare name when nothing is found", function()
+    assert_eq(platform.find_git(function() return false end, env({})), "git")
+  end)
+end)
+
+describe("platform git_status_cmd", function()
+  local function windows()
+    return platform.detect("x86_64-pc-windows-msvc",
+      function(candidate)
+        return candidate == "C:\\Program Files\\Git\\cmd\\git.exe"
+      end,
+      function(name)
+        if name == "ProgramFiles" then return "C:\\Program Files" end
+        if name == "ComSpec" then return "C:\\Windows\\system32\\cmd.exe" end
+        return nil
+      end)
+  end
+
+  local function index_of(list, value)
+    for i, item in ipairs(list) do
+      if item == value then return i end
+    end
+  end
+
+  -- cmd.exe starts in a few milliseconds where pwsh took 373ms, and the git
+  -- poll is the one sample that runs every few seconds.
+  it("runs git through cmd.exe on windows, not through pwsh", function()
+    local argv = windows().git_status_cmd("C:\\Projects\\x", "C:\\Temp\\out")
+    assert_eq(argv[1], "C:\\Windows\\system32\\cmd.exe")
+    assert_eq(argv[2], "/d")
+    assert_eq(argv[3], "/c")
+  end)
+
+  -- cmd strips the first and last quote of the line when it starts with one,
+  -- which would tear apart a quoted git path; `call` keeps the line from
+  -- starting with a quote.
+  it("never lets the cmd line start with a quote", function()
+    local argv = windows().git_status_cmd("C:\\Projects\\x", "C:\\Temp\\out")
+    assert_eq(argv[4], "call")
+    assert_eq(argv[5], "C:\\Program Files\\Git\\cmd\\git.exe")
+  end)
+
+  -- Each token is its own argument, so a path with spaces is quoted plainly by
+  -- the spawner instead of arriving inside one string as \" escapes, which
+  -- cmd does not understand.
+  it("keeps paths with spaces as single arguments", function()
+    local argv = windows().git_status_cmd("C:\\My Projects\\x", "C:\\Temp Dir\\out")
+    local dash_c = index_of(argv, "-C")
+    assert_eq(argv[dash_c + 1], "C:\\My Projects\\x")
+    local redirect = index_of(argv, ">")
+    assert_eq(argv[redirect + 1], "C:\\Temp Dir\\out")
+    assert_eq(argv[#argv], "2>&1")
+  end)
+
+  -- A background `git status` refreshes the index and takes index.lock to do
+  -- it, which can make the user's own commit fail on a lock it did not take.
+  it("asks git not to take optional locks", function()
+    local argv = windows().git_status_cmd("C:\\x", "C:\\out")
+    assert_true(index_of(argv, "--no-optional-locks") ~= nil)
+  end)
+
+  it("quotes for sh elsewhere, single quotes included", function()
+    local argv = platform.detect("x86_64-unknown-linux-gnu").git_status_cmd("/tmp/it's here", "/tmp/out")
+    assert_eq(argv[1], "sh")
+    assert_eq(argv[2], "-c")
+    assert_true(argv[3]:find("--no-optional-locks", 1, true) ~= nil, argv[3])
+    assert_true(argv[3]:find([['/tmp/it'\''s here']], 1, true) ~= nil, argv[3])
+  end)
+end)

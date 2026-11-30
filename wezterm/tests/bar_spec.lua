@@ -1,5 +1,6 @@
 local wezterm = require("wezterm")
 local bar = require("modules.bar")
+local git = require("modules.git")
 
 -- bar.lua formats and nothing else, so the only thing worth asserting here is
 -- the shape of the section table it hands tabline -- in particular what it does
@@ -39,6 +40,7 @@ local function windows()
     temp_dir = "C:/Temp",
     sysinfo_command = "sample",
     shell_cmd = function(command) return { "pwsh", "-Command", command } end,
+    git_status_cmd = function(dir, out) return { "git-status", dir, out } end,
   }
 end
 
@@ -96,5 +98,68 @@ describe("bar.apply", function()
     end
     assert_true(wezterm.__handlers["update-status"] ~= nil, "update-status never registered")
     assert_true(wezterm.__handlers["user-var-changed"] ~= nil, "user-var-changed never registered")
+  end)
+end)
+
+describe("bar git segment", function()
+  local function window(focused)
+    return { is_focused = function() return focused end }
+  end
+
+  local function pane(path)
+    return { get_current_working_dir = function() return { file_path = path } end }
+  end
+
+  local function git_spawns()
+    local found = {}
+    for _, argv in ipairs(wezterm.__spawned) do
+      if argv[1] == "git-status" then table.insert(found, argv) end
+    end
+    return found
+  end
+
+  local function segment()
+    wezterm.__reset()
+    return apply_with(windows()).sections.tabline_c[1]
+  end
+
+  local saved_exists = git.exists
+  local function repo_at(root)
+    git.exists = function(path) return path == root .. "/.git/HEAD" end
+  end
+
+  it("polls the repository root, not the subdirectory the pane is in", function()
+    local render = segment()
+    repo_at("C:/Projects/x")
+    render(window(true), pane("/C:/Projects/x/src"))
+    git.exists = saved_exists
+    local spawns = git_spawns()
+    assert_eq(#spawns, 1)
+    assert_eq(spawns[1][2], "C:/Projects/x")
+  end)
+
+  it("spawns nothing in a directory that is not a repository", function()
+    local render = segment()
+    git.exists = function() return false end
+    render(window(true), pane("/C:/Users/a/Downloads"))
+    git.exists = saved_exists
+    assert_eq(#git_spawns(), 0)
+  end)
+
+  it("spawns nothing for a window that is not focused", function()
+    local render = segment()
+    repo_at("C:/Projects/x")
+    render(window(false), pane("/C:/Projects/x"))
+    git.exists = saved_exists
+    assert_eq(#git_spawns(), 0)
+  end)
+
+  it("still polls once the window is focused again", function()
+    local render = segment()
+    repo_at("C:/Projects/x")
+    render(window(false), pane("/C:/Projects/x"))
+    render(window(true), pane("/C:/Projects/x"))
+    git.exists = saved_exists
+    assert_eq(#git_spawns(), 1)
   end)
 end)

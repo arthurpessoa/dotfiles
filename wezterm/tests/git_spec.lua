@@ -106,3 +106,24 @@ describe("git.repo_key", function()
     assert_true(git.repo_key("/a") ~= git.repo_key("/b"))
   end)
 end)
+
+describe("git.find_root", function()
+  local function exists_in(set)
+    return function(path) return set[path] == true end
+  end
+
+  it("finds the repository a subdirectory belongs to", function()
+    local exists = exists_in({ ["C:/Projects/x/.git/HEAD"] = true })
+    assert_eq(git.find_root("C:/Projects/x/src/deep", exists), "C:/Projects/x")
+  end)
+
+  it("accepts backslashes and a .git file, as in a worktree", function()
+    local exists = exists_in({ ["C:\\w\\tree/.git"] = true })
+    assert_eq(git.find_root("C:\\w\\tree\\sub", exists), "C:\\w\\tree")
+  end)
+
+  it("answers nil outside any repository", function()
+    assert_nil(git.find_root("C:/Users/a/Downloads", exists_in({})))
+    assert_nil(git.find_root("/home/a", exists_in({})))
+  end)
+end)
