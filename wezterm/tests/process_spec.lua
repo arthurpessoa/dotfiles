@@ -151,3 +151,99 @@ describe("process.cached", function()
     assert_eq(calls, 2)
   end)
 end)
+
+describe("process.descend", function()
+  local function node(executable, start_time, children)
+    local map = {}
+    for i, child in ipairs(children or {}) do map[100 + i] = child end
+    return { executable = executable, start_time = start_time, children = map }
+  end
+
+  it("follows the tree down from the pane's shell", function()
+    local tree = node("C:\\pwsh.exe", 1, {
+      node("C:\\claude.exe", 2, { node("C:\\bash.exe", 3) }),
+    })
+    assert_eq(table.concat(process.descend(tree), " "), "pwsh claude bash")
+    assert_eq(process.pick(process.descend(tree)), "claude")
+  end)
+
+  it("takes the most recently started child where there are several", function()
+    local tree = node("C:\\pwsh.exe", 1, {
+      node("C:\\old.exe", 2),
+      node("C:\\nvim.exe", 9),
+    })
+    assert_eq(process.pick(process.descend(tree)), "nvim")
+  end)
+
+  it("is the shell alone for a pane at its prompt", function()
+    assert_eq(process.pick(process.descend(node("C:\\pwsh.exe", 1))), "pwsh")
+  end)
+end)
+
+describe("process.resolve_uncached with a known root", function()
+  -- The shell at the top of a pane lives exactly as long as the pane, so once
+  -- a walk has found it, one look at its tree answers every later resolve: no
+  -- foreground query and no climb back up through the parents.
+  local function harness(trees, flat)
+    local asked, foreground = {}, 0
+    local saved = wezterm.procinfo
+    wezterm.procinfo = {
+      pid = function() return 1 end,
+      get_info_for_pid = function(pid)
+        table.insert(asked, pid)
+        return trees[pid] or flat[pid]
+      end,
+    }
+    local pane = {
+      pane_id = function() return 9 end,
+      get_foreground_process_info = function()
+        foreground = foreground + 1
+        return { pid = 4, ppid = 3, executable = "C:\\bash.exe" }
+      end,
+    }
+    local function run()
+      asked = {}
+      local name = process.resolve_uncached(pane)
+      return name, table.concat(asked, " ")
+    end
+    return run, function() return foreground end, function() wezterm.procinfo = saved end
+  end
+
+  local flat = {
+    [3] = { ppid = 2, executable = "C:\\claude.exe" },
+    [2] = { ppid = 1, executable = "C:\\pwsh.exe" },
+  }
+
+  it("looks only at the root's tree once the root is known", function()
+    process.reset_cache()
+    local tree = {
+      executable = "C:\\pwsh.exe", start_time = 1,
+      children = { [3] = { executable = "C:\\claude.exe", start_time = 2, children = {} } },
+    }
+    local run, foreground, restore = harness({}, flat)
+    local first, first_asked = run()
+    -- From here on pid 2 answers with its whole tree, as it does in wezterm.
+    flat[2] = tree
+    local second, second_asked = run()
+    flat[2] = { ppid = 1, executable = "C:\\pwsh.exe" }
+    restore()
+    assert_eq(first, "claude")
+    assert_eq(first_asked, "3 2")
+    assert_eq(second, "claude")
+    assert_eq(second_asked, "2")
+    assert_eq(foreground(), 1)
+  end)
+
+  it("walks again when the remembered root has gone", function()
+    process.reset_cache()
+    local run, foreground, restore = harness({}, flat)
+    run()
+    local saved_root = flat[2]
+    flat[2] = nil
+    local name = run()
+    flat[2] = saved_root
+    restore()
+    assert_eq(foreground(), 2)
+    assert_eq(name, "claude")
+  end)
+end)

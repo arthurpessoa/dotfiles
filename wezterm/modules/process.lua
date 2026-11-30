@@ -57,6 +57,10 @@ local MAX_ENTRIES = 64
 local cache = {}
 local cache_count = 0
 
+-- pane_id -> pid of the shell at the top of that pane, learned from the first
+-- full walk. Wiped together with the name cache.
+local roots = {}
+
 -- lookup(pid) answers `{ name = <basename>, ppid = <number> }`, or nil where
 -- the process is gone. Returned root first, so the caller reads it the same
 -- direction the user built it: shell, then what they typed, then its children.
@@ -71,23 +75,57 @@ local cache_count = 0
 -- session leaves its MCP servers and shells under it -- and it ran on the GUI
 -- thread once per tab every few seconds. ROOTS stays for a pane whose shell is
 -- not wezterm's own child, such as one served by wezterm-mux-server.
+--
+-- Alongside the names come their pids, in the same order, and whether the walk
+-- reached the top -- wezterm's pid or a ROOTS process -- rather than stopping
+-- on a process that vanished mid-walk. Only a walk that reached the top has the
+-- pane's shell at pids[1].
 function M.chain(pid, lookup, stop_pid)
-  local names, seen = {}, {}
+  local names, pids, seen = {}, {}, {}
   local current = pid
+  local complete = false
 
   for _ = 1, M.MAX_DEPTH do
     if not current or seen[current] then break end
-    if stop_pid and current == stop_pid then break end
+    if stop_pid and current == stop_pid then complete = true break end
     seen[current] = true
 
     local info = lookup(current)
     if not info or not info.name or info.name == "" then break end
-    if M.ROOTS[info.name] then break end
+    if M.ROOTS[info.name] then complete = true break end
 
     table.insert(names, 1, info.name)
+    table.insert(pids, 1, current)
     current = info.ppid
   end
 
+  return names, pids, complete
+end
+
+-- The names down a process tree, from its root, following at each level the
+-- child that started last -- the one the user most recently ran. A tree is
+-- what get_info_for_pid answers: { executable, name, start_time, children },
+-- with children keyed by pid.
+function M.descend(tree)
+  local names = {}
+  local node = tree
+  for _ = 1, M.MAX_DEPTH do
+    if not node then break end
+    local name = icons.basename(node.executable or node.name)
+    if name == "" then break end
+    table.insert(names, name)
+
+    -- Latest start wins; pid only breaks ties, so the choice does not depend
+    -- on the order pairs() happens to visit the children in.
+    local next_node, next_start, next_pid
+    for pid, child in pairs(node.children or {}) do
+      local start, id = child.start_time or 0, tonumber(pid) or 0
+      if not next_node or start > next_start or (start == next_start and id > next_pid) then
+        next_node, next_start, next_pid = child, start, id
+      end
+    end
+    node = next_node
+  end
   return names
 end
 
@@ -120,7 +158,7 @@ function M.cached(pane_id, compute)
   local name = compute()
   if not entry then
     if cache_count >= MAX_ENTRIES then
-      cache, cache_count = {}, 0
+      cache, cache_count, roots = {}, 0, {}
     end
     cache_count = cache_count + 1
   end
@@ -129,7 +167,7 @@ function M.cached(pane_id, compute)
 end
 
 function M.reset_cache()
-  cache, cache_count = {}, 0
+  cache, cache_count, roots = {}, 0, {}
 end
 
 -- Constant for the life of the process, so asked once.
@@ -152,8 +190,33 @@ end
 -- part; resolve_uncached is covered against a stubbed procinfo, for the one
 -- property that matters most -- which pids it asks about.
 
+-- Once a pane's shell is known, resolving it is one get_info_for_pid on that
+-- shell: the answer is its whole tree, and the name is read off the way down.
+-- That replaces the foreground query plus a lookup per ancestor -- three
+-- subtree builds for a Claude pane, each with its own snapshot of the system
+-- process table -- with a single one. The shell lives exactly as long as the
+-- pane, so its pid stays right; if it is gone anyway the full walk runs again
+-- and learns the new one.
+local function from_root(pane_id)
+  local root = pane_id and roots[pane_id]
+  if not root then return nil end
+  local ok, tree = pcall(function() return wezterm.procinfo.get_info_for_pid(root) end)
+  if not ok or not tree then
+    roots[pane_id] = nil
+    return nil
+  end
+  local name = M.pick(M.descend(tree))
+  if name == "" then return nil end
+  return name
+end
+
 local function walk(pane)
   if not pane then return "" end
+
+  local has_id, pane_id = pcall(function() return pane:pane_id() end)
+  pane_id = has_id and pane_id or nil
+  local known = from_root(pane_id)
+  if known then return known end
 
   local ok, info = pcall(function() return pane:get_foreground_process_info() end)
   if ok and info and info.pid then
@@ -164,7 +227,11 @@ local function walk(pane)
       if pid == info.pid then return leaf end
       return M.lookup(pid)
     end
-    local name = M.pick(M.chain(info.pid, lookup, own_pid()))
+    local names, pids, complete = M.chain(info.pid, lookup, own_pid())
+    if complete and pane_id and pids[1] then
+      roots[pane_id] = pids[1]
+    end
+    local name = M.pick(names)
     if name ~= "" then return name end
   end
 
