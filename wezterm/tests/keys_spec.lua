@@ -52,6 +52,31 @@ describe("keys.build", function()
     assert_eq(performed(find(list, "h", "CTRL|SHIFT")), "SplitVertical")
   end)
 
+  local function performed_with(entry, cwd_url)
+    local action
+    local window = { perform_action = function(_self, act) action = act end }
+    local pane = {
+      get_current_working_dir = function() return cwd_url end,
+      get_domain_name = function() return "local" end,
+    }
+    entry.action.fn(window, pane)
+    return action
+  end
+
+  it("hands a split the pane's directory as a path, never the url object", function()
+    local list = keys.build("CTRL|SHIFT")
+    local action = performed_with(find(list, "v", "CTRL|SHIFT"), { file_path = "/home/a/x" })
+    assert_eq(action.arg.cwd, "/home/a/x")
+  end)
+
+  it("opens a new tab in the pane's directory and domain", function()
+    local list = keys.build("CTRL|SHIFT")
+    local action = performed_with(find(list, "t", "CTRL|SHIFT"), { file_path = "/home/a/x" })
+    assert_eq(action.__action, "SpawnCommandInNewTab")
+    assert_eq(action.arg.cwd, "/home/a/x")
+    assert_eq(action.arg.domain, "CurrentPaneDomain")
+  end)
+
   it("also navigates with CTRL still held after the leader", function()
     local list = keys.build("CTRL|SHIFT")
     for _, k in ipairs({ "h", "j", "k", "l" }) do
@@ -157,5 +182,80 @@ describe("keys.apply", function()
     local config = applied()
     assert_eq(config.leader.key, "q")
     assert_eq(config.leader.mods, "CTRL")
+  end)
+end)
+
+describe("keys.spawn_target", function()
+  -- What a new pane or tab is started with, worked out from the pane it is
+  -- opened from. The url is what pane:get_current_working_dir() returns.
+  local function url(file_path, host)
+    return { file_path = file_path, host = host }
+  end
+
+  local windows = { os = "windows", domain = "local" }
+
+  local function args_of(target)
+    return target.args and table.concat(target.args, " ") or nil
+  end
+
+  -- The bug this replaces: the Url object itself was handed over as cwd, which
+  -- WezTerm read as the string "file:///C:/..." and rejected as unreadable, so
+  -- every new pane opened in the default directory instead.
+  it("hands a windows pane its directory as a plain path", function()
+    local target = keys.spawn_target(url("/C:/Projects/solstice-godot/", ""), windows)
+    assert_eq(target.cwd, "C:/Projects/solstice-godot/")
+    assert_nil(target.args)
+  end)
+
+  it("keeps a share path as a share path", function()
+    local target = keys.spawn_target(url("/Ubuntu/home/arthur", "wsl.localhost"), windows)
+    assert_eq(target.cwd, "\\\\wsl.localhost\\Ubuntu\\home\\arthur")
+  end)
+
+  -- A pane running wsl.exe from a local shell: the new pane opens WSL again,
+  -- in the directory the shell inside it reported.
+  it("reopens WSL at the linux directory of a pane running wsl", function()
+    local ctx = { os = "windows", domain = "local", wsl = { argv = { "wsl.exe" } } }
+    local target = keys.spawn_target(url("/home/arthur/projects/x", "arthur-desktop"), ctx)
+    assert_eq(args_of(target), "wsl.exe --cd /home/arthur/projects/x")
+    assert_nil(target.cwd)
+  end)
+
+  it("keeps the distribution the pane was started with", function()
+    local ctx = { os = "windows", domain = "local", wsl = { argv = { "wsl.exe", "-d", "Debian" } } }
+    assert_eq(args_of(keys.spawn_target(url("/srv"), ctx)), "wsl.exe -d Debian --cd /srv")
+    ctx.wsl.argv = { "C:\\Windows\\system32\\wsl.exe", "--distribution", "Ubuntu-24.04" }
+    assert_eq(args_of(keys.spawn_target(url("/srv"), ctx)), "wsl.exe -d Ubuntu-24.04 --cd /srv")
+  end)
+
+  -- Without a shell inside WSL reporting its directory, WezTerm only knows the
+  -- Windows directory wsl.exe was started from; wsl --cd takes that too.
+  it("still reopens WSL when only the windows directory is known", function()
+    local ctx = { os = "windows", domain = "local", wsl = { argv = { "wsl.exe" } } }
+    assert_eq(args_of(keys.spawn_target(url("/C:/Users/arthu/"), ctx)), "wsl.exe --cd C:/Users/arthu/")
+  end)
+
+  it("passes the linux path straight through in a WSL domain", function()
+    local target = keys.spawn_target(url("/home/arthur"), { os = "windows", domain = "WSL:Ubuntu" })
+    assert_eq(target.cwd, "/home/arthur")
+  end)
+
+  it("passes the path straight through off windows", function()
+    assert_eq(keys.spawn_target(url("/home/a/x"), { os = "linux", domain = "local" }).cwd, "/home/a/x")
+  end)
+
+  it("leaves everything to wezterm when the directory is unknown", function()
+    local target = keys.spawn_target(nil, windows)
+    assert_nil(target.cwd)
+    assert_nil(target.args)
+  end)
+end)
+
+describe("keys.wsl_distro", function()
+  it("reads -d and --distribution", function()
+    assert_eq(keys.wsl_distro({ "wsl", "-d", "Ubuntu" }), "Ubuntu")
+    assert_eq(keys.wsl_distro({ "wsl", "--distribution", "Arch" }), "Arch")
+    assert_nil(keys.wsl_distro({ "wsl", "--cd", "~" }))
+    assert_nil(keys.wsl_distro(nil))
   end)
 end)

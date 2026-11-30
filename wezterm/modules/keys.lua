@@ -4,19 +4,107 @@ local M = {}
 
 local DIRECTIONS = { h = "Left", j = "Down", k = "Up", l = "Right" }
 
--- A split action carries the cwd it was built with, and the domain's default is
--- the home directory rather than the pane's. Reading the pane needs a callback,
--- so the action is built at press time.
+local icons = require("modules.icons")
+
+-- The processes that mean a pane on the local domain is running WSL. What runs
+-- inside WSL is Linux and invisible to Windows' process table, so from here a
+-- WSL pane is just wsl.exe, whatever it is running.
+local WSL_PROCESSES = { wsl = true, wslhost = true }
+
+-- The distribution named on a wsl command line, or nil for the default one.
+function M.wsl_distro(argv)
+  for i, arg in ipairs(argv or {}) do
+    if (arg == "-d" or arg == "--distribution") and argv[i + 1] then
+      return argv[i + 1]
+    end
+  end
+  return nil
+end
+
+-- What a new pane or tab is started with, from the pane it is opened from: a
+-- table with `cwd`, or with `args` for a command to run instead, or neither,
+-- which leaves the choice to WezTerm. `url` is pane:get_current_working_dir();
+-- ctx carries `os`, the pane's `domain` name and, for a local pane running
+-- wsl.exe, `wsl = { argv = ... }`.
+--
+-- The url used to be handed over as the cwd itself. WezTerm read the object as
+-- the string "file:///C:/..." and rejected it -- "Directory ... is not
+-- readable and will not be used" in the log -- so every split opened in the
+-- default directory. The path is now taken out of it: on Windows without the
+-- leading slash before the drive, and a share path (\\wsl.localhost\...)
+-- rebuilt from its host.
+--
+-- A local pane running wsl.exe opens WSL again rather than a Windows shell,
+-- with `wsl --cd` at the directory the shell inside reported (through OSC 7,
+-- see shell/wezterm.sh) and in the distribution the pane was started with.
+-- Without that report WezTerm only knows the Windows directory wsl.exe started
+-- in, and wsl --cd takes that too. A pane in one of WezTerm's own WSL domains
+-- needs none of this: the domain spawns inside WSL and takes the Linux path.
+function M.spawn_target(url, ctx)
+  local path = url and url.file_path
+  if type(path) ~= "string" or path == "" then return {} end
+  if ctx.os ~= "windows" or (ctx.domain or ""):find("^WSL:") then
+    return { cwd = path }
+  end
+
+  local drive_path = path:match("^/(%a:.*)$")
+  if ctx.wsl then
+    local args = { "wsl.exe" }
+    local distro = M.wsl_distro(ctx.wsl.argv)
+    if distro then
+      table.insert(args, "-d")
+      table.insert(args, distro)
+    end
+    table.insert(args, "--cd")
+    table.insert(args, drive_path or path)
+    return { args = args }
+  end
+
+  if drive_path then return { cwd = drive_path } end
+  if url.host and url.host ~= "" then
+    return { cwd = "\\\\" .. url.host .. path:gsub("/", "\\") }
+  end
+  return { cwd = path }
+end
+
+local function spawn_context(pane)
+  local ctx = { os = require("modules.platform").current().os }
+  pcall(function() ctx.domain = pane:get_domain_name() end)
+  if ctx.os == "windows" and ctx.domain == "local" then
+    local ok, info = pcall(function() return pane:get_foreground_process_info() end)
+    if ok and info and WSL_PROCESSES[icons.basename(info.executable or info.name)] then
+      ctx.wsl = { argv = info.argv }
+    end
+  end
+  return ctx
+end
+
+local function spawn_target_of(pane)
+  local ok, url = pcall(function() return pane:get_current_working_dir() end)
+  return M.spawn_target(ok and url or nil, spawn_context(pane))
+end
+
+-- Reading the pane needs a callback, so the action is built at press time.
 -- Named for where the new pane lands, not for WezTerm's own terms: it calls a
 -- side-by-side split "horizontal", which is the opposite of what vim and tmux
 -- call it, and the keys here follow vim -- v splits beside, h splits below.
 local function split(placement)
   return wezterm.action_callback(function(window, pane)
-    local cwd = pane:get_current_working_dir()
+    local target = spawn_target_of(pane)
     local action = placement == "beside"
-      and wezterm.action.SplitHorizontal({ cwd = cwd })
-      or wezterm.action.SplitVertical({ cwd = cwd })
+      and wezterm.action.SplitHorizontal(target)
+      or wezterm.action.SplitVertical(target)
     window:perform_action(action, pane)
+  end)
+end
+
+-- A new tab follows the same rules as a split. SpawnTab alone would hand the
+-- domain the pane's cwd on its own terms, which is what breaks inside WSL.
+local function new_tab()
+  return wezterm.action_callback(function(window, pane)
+    local target = spawn_target_of(pane)
+    target.domain = "CurrentPaneDomain"
+    window:perform_action(wezterm.action.SpawnCommandInNewTab(target), pane)
   end)
 end
 
@@ -52,7 +140,7 @@ function M.build(mod_primary)
   table.insert(list, { key = "v", mods = "CTRL",
     action = wezterm.action.PasteFrom("Clipboard") })
   table.insert(list, { key = "t", mods = mod_primary,
-    action = wezterm.action.SpawnTab("CurrentPaneDomain") })
+    action = new_tab() })
   table.insert(list, { key = "[", mods = mod_primary,
     action = wezterm.action.ActivateTabRelative(-1) })
   table.insert(list, { key = "]", mods = mod_primary,
