@@ -90,6 +90,24 @@ WezTerm **nightly**, Neovim 0.12 or newer, and JetBrainsMono Nerd Font. The
 `wezterm/local.lua` is gitignored and loaded last. Return a table from it to
 override any setting on a single machine.
 
+## Shell integration
+
+A new pane or tab opens in the directory of the pane it was opened from, and a
+pane running WSL opens WSL again at the same Linux directory. For that WezTerm
+has to be told where the shell is, which the shell does with an OSC 7 sequence
+before each prompt. Neither PowerShell nor bash sends one on its own, so source
+the matching script once:
+
+| Shell | Add to | Line |
+| --- | --- | --- |
+| PowerShell | the end of `$PROFILE` | `. ~/.dotfiles/shell/wezterm.ps1` |
+| bash / zsh (WSL, Linux, macOS) | `~/.bashrc` / `~/.zshrc` | `source ~/.dotfiles/shell/wezterm.sh` |
+
+From WSL with the repository cloned on Windows, the path is
+`/mnt/c/Users/<you>/.dotfiles/shell/wezterm.sh`. The PowerShell line goes after
+anything else that sets the prompt (oh-my-posh, starship), since it wraps
+whatever prompt is already there.
+
 ## Neovim
 
 LazyVim, with the language, debug, test and UI support coming from its extras
