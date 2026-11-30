@@ -153,13 +153,26 @@ function M.detect(triple, exists, getenv)
     -- Offered only when its script is actually in the config directory.
     local script = wezterm.config_dir and (wezterm.config_dir .. "/scripts/sysinfo.ps1")
     local has_script = script ~= nil and (exists or file_exists)(script)
+    -- The shell integration (shell/wezterm.ps1) is dot-sourced by the shell
+    -- WezTerm starts, after the profile has run -- so after oh-my-posh or
+    -- starship have set their prompt, which the integration wraps -- rather
+    -- than from the profile itself. Nobody has to edit their profile, and the
+    -- integration only ever runs inside WezTerm. The repository is found where
+    -- install.ps1 puts it, as in wezterm.lua.
+    local user_home = (getenv or os.getenv)("USERPROFILE")
+    local integration = user_home and (user_home .. "\\.dotfiles\\shell\\wezterm.ps1")
+    local default_prog = { pwsh, "-NoLogo" }
+    if integration and (exists or file_exists)(integration) then
+      default_prog = { pwsh, "-NoLogo", "-NoExit", "-Command",
+        ". '" .. integration:gsub("'", "''") .. "'" }
+    end
     local programs = {
       git = M.find_git(exists, getenv),
       cmd = (getenv or os.getenv)("ComSpec") or (env("SystemRoot", "C:\\Windows") .. "\\System32\\cmd.exe"),
     }
     return {
       os = "windows",
-      default_prog = { pwsh, "-NoLogo" },
+      default_prog = default_prog,
       mod_primary = "CTRL|SHIFT",
       temp_dir = env("TEMP", home),
       nvim_config_dir = env("LOCALAPPDATA", home) .. "\\nvim",

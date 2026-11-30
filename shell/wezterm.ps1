@@ -3,10 +3,9 @@
 # the process's working directory -- Set-Location does not change it -- so
 # without this WezTerm only ever sees the directory pwsh was started in.
 #
-# Dot-source it at the END of $PROFILE, after anything else that replaces the
-# prompt (oh-my-posh, starship), since it wraps whatever prompt is there:
-#
-#   . ~/.dotfiles/shell/wezterm.ps1
+# WezTerm loads it by itself (see default_prog in wezterm/modules/platform.lua),
+# dot-sourced after the profile, so after oh-my-posh or starship have set the
+# prompt this wraps. Nothing needs to go in $PROFILE.
 #
 # The directory goes out as an OSC 7 sequence in front of the prompt. Only the
 # three characters a URL path cannot carry as-is are escaped: % (it would read

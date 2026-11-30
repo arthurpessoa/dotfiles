@@ -275,3 +275,34 @@ describe("platform sysinfo worker", function()
     assert_true(command:find("InvariantCulture", 1, true) ~= nil, command)
   end)
 end)
+
+describe("platform default shell", function()
+  local pwsh = "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
+  local integration = "C:\\Users\\a\\.dotfiles\\shell\\wezterm.ps1"
+
+  local function windows(present)
+    return platform.detect("x86_64-pc-windows-msvc",
+      function(candidate) return candidate == pwsh or (present and candidate == integration) end,
+      function(name)
+        if name == "ProgramFiles" then return "C:\\Program Files" end
+        if name == "USERPROFILE" then return "C:\\Users\\a" end
+        return nil
+      end)
+  end
+
+  -- The shell integration is loaded by WezTerm itself, after the profile (and
+  -- whatever prompt it sets up) has run, so nobody has to edit their profile
+  -- and the integration only ever runs inside WezTerm.
+  it("loads the shell integration after the profile", function()
+    local argv = windows(true).default_prog
+    assert_eq(argv[1], pwsh)
+    assert_eq(table.concat(argv, " ", 2, 4), "-NoLogo -NoExit -Command")
+    assert_eq(argv[5], ". 'C:\\Users\\a\\.dotfiles\\shell\\wezterm.ps1'")
+  end)
+
+  it("starts a plain shell when the script is not there", function()
+    local argv = windows(false).default_prog
+    assert_eq(#argv, 2)
+    assert_eq(argv[2], "-NoLogo")
+  end)
+end)
