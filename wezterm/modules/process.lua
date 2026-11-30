@@ -59,12 +59,24 @@ local cache_count = 0
 -- lookup(pid) answers `{ name = <basename>, ppid = <number> }`, or nil where
 -- the process is gone. Returned root first, so the caller reads it the same
 -- direction the user built it: shell, then what they typed, then its children.
-function M.chain(pid, lookup)
+--
+-- stop_pid is wezterm's own pid, and the walk ends on reaching it without
+-- looking it up. ROOTS alone only recognised wezterm-gui after the lookup had
+-- already been paid for, and on Windows that one lookup was the most expensive
+-- call in the config: get_info_for_pid builds the whole subtree of the pid it
+-- is given, opening every process in it to read its path, argv and cwd, and
+-- wezterm-gui's subtree is every process in every pane. That is the one cost
+-- in here that grows for as long as the window stays open -- each Claude
+-- session leaves its MCP servers and shells under it -- and it ran on the GUI
+-- thread once per tab every few seconds. ROOTS stays for a pane whose shell is
+-- not wezterm's own child, such as one served by wezterm-mux-server.
+function M.chain(pid, lookup, stop_pid)
   local names, seen = {}, {}
   local current = pid
 
   for _ = 1, M.MAX_DEPTH do
     if not current or seen[current] then break end
+    if stop_pid and current == stop_pid then break end
     seen[current] = true
 
     local info = lookup(current)
@@ -119,21 +131,39 @@ function M.reset_cache()
   cache, cache_count = {}, 0
 end
 
+-- Constant for the life of the process, so asked once.
+local wezterm_pid
+local function own_pid()
+  if wezterm_pid == nil then
+    local ok, pid = pcall(function() return wezterm.procinfo.pid() end)
+    wezterm_pid = ok and pid or false
+  end
+  return wezterm_pid or nil
+end
+
 function M.lookup(pid)
   local info = wezterm.procinfo.get_info_for_pid(pid)
   if not info then return nil end
   return { name = icons.basename(info.executable or info.name), ppid = info.ppid }
 end
 
--- Everything below talks to WezTerm and is therefore untested; the parts worth
--- testing are chain() and pick() above, which are pure.
+-- Everything below talks to WezTerm. chain() and pick() above are the pure
+-- part; resolve_uncached is covered against a stubbed procinfo, for the one
+-- property that matters most -- which pids it asks about.
 
 function M.resolve_uncached(pane)
   if not pane then return "" end
 
   local ok, info = pcall(function() return pane:get_foreground_process_info() end)
   if ok and info and info.pid then
-    local name = M.pick(M.chain(info.pid, M.lookup))
+    -- The foreground process already arrived with its name and parent, so it
+    -- is answered from here rather than looked up a second time.
+    local leaf = { name = icons.basename(info.executable or info.name), ppid = info.ppid }
+    local function lookup(pid)
+      if pid == info.pid then return leaf end
+      return M.lookup(pid)
+    end
+    local name = M.pick(M.chain(info.pid, lookup, own_pid()))
     if name ~= "" then return name end
   end
 
