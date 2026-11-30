@@ -219,3 +219,31 @@ describe("bar agent poll", function()
     assert_nil(states[2])
   end)
 end)
+
+describe("bar tab process component", function()
+  -- tabline builds both the active and the inactive component lists for every
+  -- tab on every tab-bar repaint, so this component runs twice per tab per
+  -- repaint. Its text only changes when the process name does.
+  it("formats again only when the name changes", function()
+    wezterm.__reset()
+    process.reset_cache()
+    local render = apply_with(windows()).sections.tab_active[2]
+    local formats = 0
+    local saved = wezterm.format
+    wezterm.format = function(items)
+      formats = formats + 1
+      return saved(items)
+    end
+
+    local tab = { is_active = true, active_pane = { pane_id = 5, foreground_process_name = "claude" } }
+    process.cached(5, function() return "claude" end)
+    render(tab)
+    render(tab)
+    process.reset_cache()
+    process.cached(5, function() return "nvim" end)
+    render(tab)
+    wezterm.format = saved
+
+    assert_eq(formats, 2)
+  end)
+end)

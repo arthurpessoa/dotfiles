@@ -326,18 +326,42 @@ end
 -- Hovering an inactive tab shifts that colour again, which a component cannot
 -- see, so the name stays the unhovered colour for as long as the pointer is on
 -- it.
+--
+-- tabline builds both the active and the inactive component lists for every
+-- tab on every tab-bar repaint, so this runs twice per tab per repaint while
+-- its output only changes with the process name. The formatted text is kept
+-- per pane and per active/inactive colour and rebuilt only when the name moves.
+-- Closed panes leave entries behind; the table is wiped rather than swept once
+-- it grows past what any window holds.
+local MAX_RENDERED = 128
+
 local function tab_process(theme)
   local active_fg, inactive_fg = theme.ansi[5], theme.foreground
+  local rendered, count = {}, 0
   return function(tab)
     local name = process.for_pane_info(tab.active_pane)
     if name == "" then return "" end
+
+    local pane_id = tab.active_pane and tab.active_pane.pane_id
+    local key = pane_id and (tostring(pane_id) .. (tab.is_active and ":a" or ":i"))
+    local hit = key and rendered[key]
+    if hit and hit.name == name then return hit.text end
+
     local entry = icons.lookup(name)
-    return wezterm.format({
+    local text = wezterm.format({
       { Foreground = { Color = entry.color } },
       { Text = entry.glyph },
       { Foreground = { Color = tab.is_active and active_fg or inactive_fg } },
       { Text = " " .. name .. " " },
     })
+    if key then
+      if not hit then
+        if count >= MAX_RENDERED then rendered, count = {}, 0 end
+        count = count + 1
+      end
+      rendered[key] = { name = name, text = text }
+    end
+    return text
   end
 end
 
