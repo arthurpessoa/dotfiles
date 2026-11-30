@@ -1,4 +1,5 @@
-# Clones this repository and links the WezTerm and Neovim configs into place.
+# Clones this repository, links the WezTerm and Neovim configs into place and
+# installs the PowerShell profile.
 #
 # Run it directly, or through the one-liner in the README, which pipes the file
 # straight into Invoke-Expression before the repository exists on disk. That is
@@ -68,6 +69,56 @@ function New-ConfigLink {
     }
 
     return @{ Action = if ($backup) { 'backed-up-and-linked' } else { 'linked' }; Backup = $backup }
+}
+
+# The PowerShell profile. A file cannot be junctioned, and a file symlink needs
+# Developer Mode, so $PROFILE becomes this stub, which dot-sources the profile
+# kept in the repository. Writing the whole file rather than appending a line
+# to it is deliberate: appending onto a profile that did not end in a newline
+# glued the new line onto its last one and broke the profile outright.
+$ProfileStub = @'
+# Managed by ~/.dotfiles -- install.ps1 writes this file and will replace it.
+# The profile itself is ~/.dotfiles/powershell/init.ps1; machine-local
+# additions go in ~/.dotfiles/powershell/local.ps1, which is gitignored.
+. (Join-Path $HOME '.dotfiles/powershell/init.ps1')
+'@
+
+# The profile PowerShell 7 reads, found through the Documents folder Windows
+# reports rather than $PROFILE: this script may well be running in Windows
+# PowerShell 5.1, whose $PROFILE is a different file, and Documents may have
+# been moved into OneDrive.
+function Get-ProfilePath {
+    $documents = [Environment]::GetFolderPath('MyDocuments')
+    return Join-Path $documents 'PowerShell\Microsoft.PowerShell_profile.ps1'
+}
+
+# Same contract as New-ConfigLink: never delete, rename with a timestamp.
+function Install-Profile {
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [string] $Stamp,
+        [switch] $DryRun
+    )
+
+    $existing = $null
+    if (Test-Path -LiteralPath $Path) { $existing = [IO.File]::ReadAllText($Path) }
+
+    if ($null -ne $existing -and $existing.Trim() -eq $ProfileStub.Trim()) {
+        return @{ Action = 'already-installed'; Backup = $null }
+    }
+
+    $backup = $null
+    if ($null -ne $existing) {
+        $backup = "$Path.bak-$Stamp"
+        if (-not $DryRun) { Move-Item -LiteralPath $Path -Destination $backup }
+    }
+
+    if (-not $DryRun) {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $Path) -Force | Out-Null
+        [IO.File]::WriteAllText($Path, $ProfileStub.Trim() + [Environment]::NewLine)
+    }
+
+    return @{ Action = if ($backup) { 'backed-up-and-installed' } else { 'installed' }; Backup = $backup }
 }
 
 function Test-Command {
@@ -142,6 +193,14 @@ foreach ($pair in Get-LinkTargets $RepoRoot) {
     $result = New-ConfigLink $pair.Target $pair.Source $stamp -DryRun:$DryRun
     Write-Step ('{0,-42} {1}' -f $pair.Target, $result.Action)
     if ($result.Backup) { Write-Step "  previous config kept at $($result.Backup)" }
+}
+
+$profilePath = Get-ProfilePath
+$result = Install-Profile $profilePath $stamp -DryRun:$DryRun
+Write-Step ('{0,-42} {1}' -f $profilePath, $result.Action)
+if ($result.Backup) {
+    Write-Step "  previous profile kept at $($result.Backup)"
+    Write-Step "  anything in it still wanted goes in $(Join-Path $RepoRoot 'powershell\local.ps1')"
 }
 
 if (-not $SkipTools) {

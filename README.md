@@ -95,19 +95,19 @@ override any setting on a single machine.
 A new pane or tab opens in the directory of the pane it was opened from, and a
 pane running WSL opens WSL again at the same Linux directory. For that WezTerm
 has to be told where the shell is, which the shell does with an OSC 7 sequence
-before each prompt. Neither PowerShell nor bash sends one on its own.
+before each prompt (`shell/wezterm.ps1`, `shell/wezterm.sh`). The installers
+wire both up; nothing needs editing by hand:
 
-PowerShell needs nothing: WezTerm starts pwsh with `shell/wezterm.ps1`
-dot-sourced after the profile, so after oh-my-posh or starship have set the
-prompt it wraps. Do not add it to `$PROFILE` as well -- it is harmless, since
-it loads only once, but it is not needed.
-
-bash and zsh (WSL, Linux, macOS) need one line in `~/.bashrc` / `~/.zshrc`:
-
-    source ~/.dotfiles/shell/wezterm.sh
-
-From WSL with the repository cloned on Windows, the path is
-`/mnt/c/Users/<you>/.dotfiles/shell/wezterm.sh`.
+- **PowerShell** -- `install.ps1` makes `$PROFILE` a one-line stub that
+  dot-sources `powershell/init.ps1`, the profile kept here (oh-my-posh, then the
+  integration). An existing profile is renamed to `.bak-<timestamp>` first;
+  anything in it that belongs to one machine only goes in
+  `powershell/local.ps1`, which is gitignored. WezTerm also loads the
+  integration by itself when it starts pwsh, so it works even on a machine
+  whose profile is not managed.
+- **bash / zsh** (WSL, Linux, macOS) -- `install.sh` adds a guarded `source`
+  line to `~/.bashrc` and `~/.zshrc`, once. In WSL, run `install.sh` inside the
+  distribution.
 
 ## Neovim
 

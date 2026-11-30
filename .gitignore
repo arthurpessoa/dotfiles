@@ -3,3 +3,4 @@ wezterm/local.lua
 nvim/lazy-lock.json.bak
 .superpowers/
 docs/
+powershell/local.ps1

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Clones this repository and links the WezTerm and Neovim configs into place.
+# Clones this repository, links the WezTerm and Neovim configs into place and
+# hooks the shell integration into ~/.bashrc / ~/.zshrc.
 #
 # Run it directly, or through the one-liner in the README, which pipes it into
 # sh before the repository exists on disk.
@@ -68,6 +69,39 @@ link_config() {
 
 link_config "$HOME/.config/wezterm" "$REPO_ROOT/wezterm"
 link_config "$HOME/.config/nvim" "$REPO_ROOT/nvim"
+
+# source_integration <rc file> -> makes the rc file source shell/wezterm.sh,
+# which tells WezTerm the shell's directory so a new pane opens there. Once
+# only: a file that already mentions the script is left alone. The line is
+# guarded, so the shell still starts if the repository moves. A file that does
+# not end in a newline gets one first -- appending straight onto its last line
+# would glue the two lines together, which is exactly how the PowerShell
+# profile once got broken.
+source_integration() {
+  rc="$1"
+  if [ -f "$rc" ] && grep -qF 'shell/wezterm.sh' "$rc"; then
+    printf '%-42s %s\n' "$rc" "already-sourced"
+    return 0
+  fi
+
+  if [ "$DRY_RUN" != "1" ]; then
+    if [ -s "$rc" ] && [ -n "$(tail -c 1 "$rc")" ]; then
+      printf '\n' >> "$rc"
+    fi
+    printf '[ -f "%s" ] && . "%s"\n' "$REPO_ROOT/shell/wezterm.sh" "$REPO_ROOT/shell/wezterm.sh" >> "$rc"
+  fi
+  printf '%-42s %s\n' "$rc" "sources shell/wezterm.sh"
+}
+
+# The rc files of the shells in use: one that exists, or the login shell's
+# even if it does not exist yet (a fresh macOS has no ~/.zshrc).
+login_shell=$(basename "${SHELL:-sh}")
+for shell_name in bash zsh; do
+  rc="$HOME/.${shell_name}rc"
+  if [ -f "$rc" ] || [ "$login_shell" = "$shell_name" ]; then
+    source_integration "$rc"
+  fi
+done
 
 # The tools LazyVim's pickers and grep depend on. Package names differ per
 # manager, and Debian's fd-find installs the binary as fdfind rather than fd,
