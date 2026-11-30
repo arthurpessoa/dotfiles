@@ -16,13 +16,16 @@ end
 -- purpose: an unverified one would print a wrong number instead of nothing.
 -- The script block matters: PowerShell attaches a redirection to the last
 -- statement only, so without it the caller's `> file` would capture the memory
--- line and drop the CPU one.
+-- line and drop the CPU one. The numbers are formatted with the invariant
+-- culture: '{0:N1}' -f used the user's, and pt-BR writes 23,4, whose decimals
+-- the parser -- digits and dots -- silently dropped.
 local WINDOWS_SYSINFO = table.concat({
   "&{",
   "$p = Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average;",
   "$o = Get-CimInstance Win32_OperatingSystem;",
-  "'{0:N0}' -f $p.Average;",
-  "'{0:N1}' -f (($o.TotalVisibleMemorySize - $o.FreePhysicalMemory) / 1048576)",
+  "$c = [cultureinfo]::InvariantCulture;",
+  "([double]$p.Average).ToString('F0', $c);",
+  "(($o.TotalVisibleMemorySize - $o.FreePhysicalMemory) / 1048576).ToString('F1', $c)",
   "}",
 }, " ")
 
@@ -146,6 +149,10 @@ function M.detect(triple, exists, getenv)
 
   if triple:find("windows", 1, true) then
     local pwsh = M.find_pwsh(exists, getenv)
+    -- The long-lived load sampler bar.lua prefers over one pwsh per sample.
+    -- Offered only when its script is actually in the config directory.
+    local script = wezterm.config_dir and (wezterm.config_dir .. "/scripts/sysinfo.ps1")
+    local has_script = script ~= nil and (exists or file_exists)(script)
     local programs = {
       git = M.find_git(exists, getenv),
       cmd = (getenv or os.getenv)("ComSpec") or (env("SystemRoot", "C:\\Windows") .. "\\System32\\cmd.exe"),
@@ -167,6 +174,13 @@ function M.detect(triple, exists, getenv)
       -- cheaper compositor primitive and is not what this machine runs.
       backdrop = nil,
       sysinfo_command = WINDOWS_SYSINFO,
+      sysinfo_worker = has_script and function(out_path, parent_pid, interval)
+        return {
+          pwsh, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+          "-File", script, "-Out", out_path, "-Parent", tostring(parent_pid),
+          "-Interval", tostring(interval or 30),
+        }
+      end or nil,
     }
   end
 

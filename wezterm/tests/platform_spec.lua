@@ -230,3 +230,48 @@ describe("platform git_status_cmd", function()
     assert_true(argv[3]:find([['/tmp/it'\''s here']], 1, true) ~= nil, argv[3])
   end)
 end)
+
+describe("platform sysinfo worker", function()
+  local script = "C:/dotfiles/wezterm/scripts/sysinfo.ps1"
+
+  local function windows(script_exists)
+    stub.config_dir = "C:/dotfiles/wezterm"
+    local p = platform.detect("x86_64-pc-windows-msvc",
+      function(candidate)
+        return candidate == "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
+          or (script_exists and candidate == script)
+      end,
+      function(name) return name == "ProgramFiles" and "C:\\Program Files" or nil end)
+    stub.config_dir = nil
+    return p
+  end
+
+  local function after(list, flag)
+    for i, item in ipairs(list) do
+      if item == flag then return list[i + 1] end
+    end
+  end
+
+  it("runs the script from the config directory with the output and parent pid", function()
+    local argv = windows(true).sysinfo_worker("C:\\Temp\\wezterm-sysinfo", 4242)
+    assert_eq(argv[1], "C:\\Program Files\\PowerShell\\7\\pwsh.exe")
+    assert_eq(after(argv, "-File"), script)
+    assert_eq(after(argv, "-Out"), "C:\\Temp\\wezterm-sysinfo")
+    assert_eq(after(argv, "-Parent"), "4242")
+  end)
+
+  it("offers no worker when the script is not there", function()
+    assert_nil(windows(false).sysinfo_worker)
+  end)
+
+  it("offers no worker off windows", function()
+    assert_nil(platform.detect("x86_64-unknown-linux-gnu").sysinfo_worker)
+  end)
+
+  -- '{0:N1}' -f formats with the user's culture, and pt-BR writes 23,4: the
+  -- parser reads digits and dots, so the decimals were being dropped.
+  it("formats the per-process sample culture-independently", function()
+    local command = platform.detect("x86_64-pc-windows-msvc").sysinfo_command
+    assert_true(command:find("InvariantCulture", 1, true) ~= nil, command)
+  end)
+end)

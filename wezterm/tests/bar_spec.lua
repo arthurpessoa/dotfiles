@@ -247,3 +247,82 @@ describe("bar tab process component", function()
     assert_eq(formats, 2)
   end)
 end)
+
+describe("bar load sample", function()
+  local dir = os.getenv("TEMP") or os.getenv("TMPDIR") or "/tmp"
+  local path = dir .. "/wezterm-sysinfo"
+
+  local function write(text)
+    local handle = assert(io.open(path, "wb"))
+    handle:write(text)
+    handle:close()
+  end
+
+  local function with_worker()
+    local p = windows()
+    p.temp_dir = dir
+    p.sysinfo_worker = function(out, parent) return { "worker", out, tostring(parent) } end
+    return p
+  end
+
+  local function spawned(first)
+    local found = {}
+    for _, argv in ipairs(wezterm.__spawned) do
+      if argv[1] == first then table.insert(found, argv) end
+    end
+    return found
+  end
+
+  local function sample_fn(platform)
+    wezterm.__reset()
+    bar.reset_samples()
+    wezterm.procinfo = { pid = function() return 4242 end }
+    return apply_with(platform).sections.tabline_y[1]
+  end
+
+  -- The worker stamps each sample with the time it took it; a stamp that is
+  -- recent means a worker is alive -- possibly one started by an earlier load
+  -- of this config -- and nothing has to be started.
+  it("reads a fresh sample without starting anything", function()
+    local sample = sample_fn(with_worker())
+    write(string.format("12\n7.5\n%d\n", math.floor(wezterm.__now) - 5))
+    local text = sample()
+    os.remove(path)
+    assert_true(text:find("12%", 1, true) ~= nil, text)
+    assert_true(text:find("7.5 GB", 1, true) ~= nil, text)
+    assert_eq(#spawned("worker"), 0)
+    assert_eq(#spawned("pwsh"), 0)
+  end)
+
+  it("starts one worker when there is no fresh sample, and only one", function()
+    local sample = sample_fn(with_worker())
+    write("12\n7.5\n1000\n")
+    sample()
+    wezterm.__advance(5)
+    sample()
+    os.remove(path)
+    local workers = spawned("worker")
+    assert_eq(#workers, 1)
+    assert_eq(workers[1][3], "4242")
+    assert_eq(#spawned("pwsh"), 0)
+  end)
+
+  it("does not show a stale reading as current", function()
+    local sample = sample_fn(with_worker())
+    write("99\n99.9\n1000\n")
+    local text = sample()
+    os.remove(path)
+    assert_eq(text, "")
+  end)
+
+  it("falls back to one process per sample when the worker never delivers", function()
+    local sample = sample_fn(with_worker())
+    os.remove(path)
+    for _ = 1, 10 do
+      sample()
+      wezterm.__advance(130)
+    end
+    assert_eq(#spawned("worker"), 3)
+    assert_true(#spawned("pwsh") > 0, "never fell back to the per-sample process")
+  end)
+end)

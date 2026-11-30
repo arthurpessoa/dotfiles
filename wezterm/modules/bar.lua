@@ -44,7 +44,40 @@ local READ_SECONDS = 1.0
 -- The sysinfo poll is a single global reading, not per-pane state, so it lives
 -- here rather than in the `state` table bar.apply is handed. Both are rebuilt
 -- from scratch on every config reload.
-local sysinfo = { polled_at = -math.huge, read_at = -math.huge, text = nil, path = nil, cpu = nil, ram = nil }
+local function new_sysinfo()
+  return {
+    polled_at = -math.huge, read_at = -math.huge, text = nil, path = nil, cpu = nil, ram = nil,
+    worker_started_at = -math.huge, worker_attempts = 0, worker_failed = false,
+  }
+end
+local sysinfo = new_sysinfo()
+
+-- For the specs: the sample state is module-wide, like the real one.
+function M.reset_samples()
+  sysinfo = new_sysinfo()
+end
+
+-- The load sample's own process. Starting pwsh for every sample cost 373ms of
+-- CPU each time; platform.sysinfo_worker is instead one pwsh that stays up,
+-- samples every SYSINFO_POLL_SECONDS and exits by itself once wezterm-gui is
+-- gone. Each sample it writes ends with a line holding the time it was taken,
+-- which is how this side knows a worker is alive -- including one started by
+-- an earlier load of this config, which a reload simply goes on reading.
+--
+-- A worker is (re)started when no sample is fresher than WORKER_STALE_SECONDS,
+-- at most once per WORKER_RETRY_SECONDS. After WORKER_MAX_ATTEMPTS starts
+-- that never produced a fresh sample, the worker is given up on for this load
+-- of the config and the old one-process-per-sample path takes over, so a
+-- worker that cannot run costs a few minutes of an empty segment, not the
+-- segment.
+local WORKER_STALE_SECONDS = 3 * SYSINFO_POLL_SECONDS
+local WORKER_RETRY_SECONDS = 120
+local WORKER_MAX_ATTEMPTS = 3
+
+local function own_pid()
+  local ok, pid = pcall(function() return wezterm.procinfo.pid() end)
+  return ok and pid or nil
+end
 
 -- Tab titles are not redrawn on the status tick. WezTerm calls
 -- format-tab-title often enough, but it repaints the tab bar only every few
@@ -180,6 +213,37 @@ local function refresh_sysinfo(platform)
   -- reading; elsewhere the section is simply absent.
   if not platform.sysinfo_command then return nil end
   sysinfo.path = sysinfo.path or (platform.temp_dir .. "/wezterm-sysinfo")
+
+  local now = now_seconds()
+  local parent = platform.sysinfo_worker and not sysinfo.worker_failed and own_pid()
+
+  if parent then
+    -- Read-only poll: the file is the worker's.
+    local text = poll(sysinfo, SYSINFO_POLL_SECONDS, nil, false)
+    local cpu, ram, stamp = (text or ""):match("([%d%.]+)%s*\r?\n%s*([%d%.]+)%s*\r?\n%s*(%d+)")
+    if stamp and now - tonumber(stamp) < WORKER_STALE_SECONDS then
+      sysinfo.cpu, sysinfo.ram, sysinfo.worker_attempts = cpu, ram, 0
+      return sysinfo.cpu, sysinfo.ram
+    end
+
+    -- No live worker. Whatever is on screen is as old as the dead one, so
+    -- clear it rather than present it as current.
+    sysinfo.cpu, sysinfo.ram = nil, nil
+    if now - sysinfo.worker_started_at >= WORKER_RETRY_SECONDS then
+      if sysinfo.worker_attempts >= WORKER_MAX_ATTEMPTS then
+        sysinfo.worker_failed = true
+        wezterm.log_error("bar: the load sample worker never produced a sample; sampling per process instead")
+      else
+        sysinfo.worker_attempts = sysinfo.worker_attempts + 1
+        sysinfo.worker_started_at = now
+        local ok, err = pcall(wezterm.background_child_process, platform.sysinfo_worker(sysinfo.path, parent, SYSINFO_POLL_SECONDS))
+        if not ok then
+          wezterm.log_error("bar: could not start the load sample worker: " .. tostring(err))
+        end
+      end
+    end
+    if not sysinfo.worker_failed then return nil end
+  end
 
   local text = poll(sysinfo, SYSINFO_POLL_SECONDS,
     platform.shell_cmd(string.format('%s > "%s" 2>&1', platform.sysinfo_command, sysinfo.path)))
