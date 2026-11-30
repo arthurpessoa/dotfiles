@@ -45,6 +45,17 @@ function M.pick(entries, active_pane_id)
   return active
 end
 
+-- Removes, in place, every entry whose pane is not in `live` (a set of pane
+-- ids). agent-deck only forgets a closed pane from the handlers its own
+-- apply_to_config installs, and this config does not install them, so without
+-- this a pane closed while waiting would win pick() for the rest of the session.
+function M.prune(entries, live)
+  if not entries then return end
+  for pane_id in pairs(entries) do
+    if not live[pane_id] then entries[pane_id] = nil end
+  end
+end
+
 function M.new_store()
   return { state = nil, started_at = nil, override = nil }
 end

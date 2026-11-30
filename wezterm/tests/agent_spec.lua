@@ -118,3 +118,24 @@ describe("agent.on_user_var", function()
     assert_eq(agent.update(store, "working", 10, true).segment.color, "#98BB6C")
   end)
 end)
+
+describe("agent.prune", function()
+  -- agent-deck only drops a closed pane's entry from inside the handlers its
+  -- apply_to_config installs, which this config does not use. A pane closed
+  -- while "waiting" would otherwise hold the segment at "waiting" for good,
+  -- since pick() lets a waiting pane anywhere win.
+  it("drops entries for panes that are gone and keeps the live ones", function()
+    local entries = {
+      [1] = { status = "waiting" },
+      [2] = { status = "working" },
+    }
+    agent.prune(entries, { [2] = true })
+    assert_nil(entries[1])
+    assert_eq(entries[2].status, "working")
+    assert_eq(agent.pick(entries, 2), "working")
+  end)
+
+  it("tolerates a missing table", function()
+    agent.prune(nil, {})
+  end)
+end)

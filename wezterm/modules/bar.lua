@@ -181,6 +181,20 @@ local function refresh_agents(plugins, window, now)
         pcall(function() plugins.agent_deck.update_pane(pane) end)
       end
     end
+
+    -- Live panes are taken from every window, not only this one: the states
+    -- table is shared, and another window's panes are not stale.
+    pcall(function()
+      local live = {}
+      for _, mux_window in ipairs(wezterm.mux.all_windows()) do
+        for _, tab in ipairs(mux_window:tabs()) do
+          for _, pane in ipairs(tab:panes()) do
+            live[pane:pane_id()] = true
+          end
+        end
+      end
+      agent.prune(plugins.agent_deck.get_all_agent_states(), live)
+    end)
   end)
 end
 
