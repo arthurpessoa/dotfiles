@@ -4,6 +4,7 @@ local activity = require("modules.activity")
 local git = require("modules.git")
 local agent = require("modules.agent")
 local process = require("modules.process")
+local timing = require("modules.timing")
 
 local M = {}
 
@@ -174,11 +175,13 @@ end
 local function refresh_agents(plugins, window, now)
   if now - agent_polled_at < AGENT_POLL_SECONDS then return end
   agent_polled_at = now
-  for _, tab in ipairs(window:mux_window():tabs()) do
-    for _, pane in ipairs(tab:panes()) do
-      pcall(function() plugins.agent_deck.update_pane(pane) end)
+  timing.measure("agent-deck poll", function()
+    for _, tab in ipairs(window:mux_window():tabs()) do
+      for _, pane in ipairs(tab:panes()) do
+        pcall(function() plugins.agent_deck.update_pane(pane) end)
+      end
     end
-  end
+  end)
 end
 
 local function agent_states(plugins)
@@ -396,7 +399,9 @@ function M.apply(config, plugins, platform, state)
     agent.on_user_var(state.agent, name, value)
   end)
 
-  wezterm.on("update-status", function(window)
+  -- Timed as a whole as well as in its parts, so a slow tick shows up in the
+  -- log even when the time went somewhere the parts do not cover.
+  local function on_status(window)
     local focused = window:is_focused()
     refresh_agents(plugins, window, now_seconds())
     for _, tab in ipairs(window:mux_window():tabs_with_info()) do
@@ -408,6 +413,10 @@ function M.apply(config, plugins, platform, state)
         window:toast_notification(result.notify.title, result.notify.body, nil, 6000)
       end
     end
+  end
+
+  wezterm.on("update-status", function(window)
+    timing.measure("update-status", on_status, window)
   end)
 end
 

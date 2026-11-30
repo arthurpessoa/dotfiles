@@ -1,5 +1,6 @@
 local wezterm = require("wezterm")
 local icons = require("modules.icons")
+local timing = require("modules.timing")
 
 local M = {}
 
@@ -151,7 +152,7 @@ end
 -- part; resolve_uncached is covered against a stubbed procinfo, for the one
 -- property that matters most -- which pids it asks about.
 
-function M.resolve_uncached(pane)
+local function walk(pane)
   if not pane then return "" end
 
   local ok, info = pcall(function() return pane:get_foreground_process_info() end)
@@ -170,6 +171,10 @@ function M.resolve_uncached(pane)
   -- No process info: a remote domain, or the process exited mid-call.
   local named, raw = pcall(function() return pane:get_foreground_process_name() end)
   return named and icons.basename(raw) or ""
+end
+
+function M.resolve_uncached(pane)
+  return timing.measure("process walk", walk, pane)
 end
 
 function M.resolve(pane)

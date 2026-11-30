@@ -3,6 +3,7 @@ local stub = {
   nerdfonts = setmetatable({}, { __index = function(_, k) return "<" .. k .. ">" end }),
   format = function(items) return items end,
   log_info = function() end,
+  log_warn = function() end,
   log_error = function() end,
 }
 
