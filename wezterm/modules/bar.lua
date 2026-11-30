@@ -200,9 +200,22 @@ local function refresh_agents(plugins, window, now)
   if now - agent_polled_at < AGENT_POLL_SECONDS then return end
   agent_polled_at = now
   timing.measure("agent-deck poll", function()
+    -- Only panes whose process is an agent are handed to agent-deck. For any
+    -- other pane update_pane would ask for the process tree up to three ways
+    -- (foreground info, foreground name, title) to conclude there is nothing
+    -- there; the name it needs is already in process.lua's cache, which the
+    -- tab bar keeps warm anyway. A pane that has stopped being an agent is
+    -- dropped from agent-deck's table right away, so its last state does not
+    -- linger on the segment.
+    local states
+    pcall(function() states = plugins.agent_deck.get_all_agent_states() end)
     for _, tab in ipairs(window:mux_window():tabs()) do
       for _, pane in ipairs(tab:panes()) do
-        pcall(function() plugins.agent_deck.update_pane(pane) end)
+        if agent.is_agent(process.resolve(pane)) then
+          pcall(function() plugins.agent_deck.update_pane(pane) end)
+        elseif states then
+          pcall(function() states[pane:pane_id()] = nil end)
+        end
       end
     end
 

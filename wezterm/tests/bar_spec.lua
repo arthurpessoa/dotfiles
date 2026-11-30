@@ -1,6 +1,7 @@
 local wezterm = require("wezterm")
 local bar = require("modules.bar")
 local git = require("modules.git")
+local process = require("modules.process")
 
 -- bar.lua formats and nothing else, so the only thing worth asserting here is
 -- the shape of the section table it hands tabline -- in particular what it does
@@ -161,5 +162,60 @@ describe("bar git segment", function()
     render(window(true), pane("/C:/Projects/x"))
     git.exists = saved_exists
     assert_eq(#git_spawns(), 1)
+  end)
+end)
+
+describe("bar agent poll", function()
+  -- agent-deck's update_pane answers "no agent here" for a shell or an editor
+  -- only after asking for the pane's process tree up to three different ways,
+  -- and it was being asked about every pane every five seconds.
+  local function fake_pane(id)
+    return { pane_id = function() return id end }
+  end
+
+  local function fake_window(panes)
+    local tab = {
+      panes = function() return panes end,
+      active_pane = function() return panes[1] end,
+    }
+    local mux = {
+      tabs = function() return { tab } end,
+      tabs_with_info = function() return { { tab = tab, is_active = true } } end,
+    }
+    return {
+      is_focused = function() return true end,
+      mux_window = function() return mux end,
+      toast_notification = function() end,
+    }
+  end
+
+  it("asks agent-deck about agent panes only, and forgets the rest", function()
+    wezterm.__reset()
+    process.reset_cache()
+    local polled = {}
+    local states = { [2] = { status = "working" } }
+    local plugins_agent_deck = {
+      update_pane = function(pane) table.insert(polled, pane:pane_id()) end,
+      get_all_agent_states = function() return states end,
+    }
+
+    local captured
+    bar.apply({}, {
+      tabline = { setup = function(cfg) captured = cfg end, apply_to_config = function() end },
+      kanagawa = { get = function()
+        return { background = "#000", foreground = "#fff", ansi = { 1, 2, 3, 4, 5 },
+          tab_bar = { inactive_tab = {} } }
+      end },
+      agent_deck = plugins_agent_deck,
+    }, windows(), { activity = { panes = {} }, agent = {}, git = {} })
+
+    -- Pane 1 runs claude, pane 2 used to and is back at its shell.
+    process.cached(1, function() return "claude" end)
+    process.cached(2, function() return "pwsh" end)
+
+    wezterm.__handlers["update-status"](fake_window({ fake_pane(1), fake_pane(2) }))
+
+    assert_eq(table.concat(polled, " "), "1")
+    assert_nil(states[2])
   end)
 end)

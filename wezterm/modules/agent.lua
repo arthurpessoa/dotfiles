@@ -17,6 +17,12 @@ local BLUE = "#7E9CD8"
 
 local AGENT_PROCESSES = { claude = true, kiro = true, copilot = true }
 
+-- Whether a pane's resolved process is one agent-deck has anything to say
+-- about. Asked before the pane is handed to agent-deck at all.
+function M.is_agent(process)
+  return process ~= nil and AGENT_PROCESSES[icons.basename(process)] == true
+end
+
 function M.classify(deck_status, process)
   if deck_status == "working" or deck_status == "waiting" or deck_status == "idle" then
     return deck_status
