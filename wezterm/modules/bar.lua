@@ -80,12 +80,23 @@ end
 -- just truncated it, so the segment would always be showing the reading before
 -- last; reading on every tick opened the same unchanged file eight times a
 -- second. READ_SECONDS sits between the two.
+--
+-- The spawn is guarded. Raised out of here, its error would leave through a
+-- tabline component and abort tabline's whole update-status handler, and
+-- WezTerm stops at the first handler that fails -- so the config's own handler,
+-- the one that raises the activity notifications, would be skipped with it.
+-- A failure is logged once per sample rather than on every poll: unguarded,
+-- one unresolvable program name filled a 16MB log in five days.
 local function poll(entry, platform, interval, command)
   local now = now_seconds()
   if now - entry.polled_at >= interval then
     entry.polled_at = now
-    wezterm.background_child_process(
+    local ok, err = pcall(wezterm.background_child_process,
       platform.shell_cmd(string.format('%s > "%s" 2>&1', command, entry.path)))
+    if not ok and not entry.spawn_failed then
+      entry.spawn_failed = true
+      wezterm.log_error(string.format("bar: could not start a sample (%s): %s", command, tostring(err)))
+    end
   end
   if now - (entry.read_at or -math.huge) >= READ_SECONDS then
     entry.read_at = now

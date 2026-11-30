@@ -66,6 +66,29 @@ describe("bar.apply", function()
     assert_eq(#sections.tabline_y, 0)
   end)
 
+  it("survives a sample command that cannot be spawned", function()
+    -- A spawn failure raised out of a component aborts tabline's whole
+    -- update-status handler, and WezTerm then skips every handler registered
+    -- after it -- the config's own included. It has to stay inside the poll.
+    wezterm.__reset()
+    local sample = apply_with(windows()).sections.tabline_y[1]
+    local original = wezterm.background_child_process
+    local logged = 0
+    local original_log = wezterm.log_error
+    wezterm.background_child_process = function() error("program not found") end
+    wezterm.log_error = function() logged = logged + 1 end
+    local ok, err = pcall(sample)
+    local ok_again = pcall(function()
+      wezterm.__advance(3600)
+      return sample()
+    end)
+    wezterm.background_child_process = original
+    wezterm.log_error = original_log
+    assert_true(ok, tostring(err))
+    assert_true(ok_again, "second failing poll raised")
+    assert_eq(logged, 1, "a failing command should be logged once, not on every poll")
+  end)
+
   it("keeps the rest of the bar on every platform", function()
     local sections = apply_with(linux()).sections
     for _, name in ipairs({ "tabline_a", "tabline_b", "tabline_c", "tabline_x", "tabline_z" }) do

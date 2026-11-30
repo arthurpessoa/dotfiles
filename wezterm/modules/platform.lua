@@ -26,24 +26,72 @@ local WINDOWS_SYSINFO = table.concat({
   "}",
 }, " ")
 
-function M.shell_cmd(os_name, command)
+-- `program` is the absolute path find_pwsh settled on; the bare name is only
+-- the fallback for a caller that has none.
+function M.shell_cmd(os_name, command, program)
   if os_name == "windows" then
-    return { "pwsh", "-NoProfile", "-NonInteractive", "-Command", command }
+    return { program or "pwsh", "-NoProfile", "-NonInteractive", "-Command", command }
   end
   return { "sh", "-c", command }
 end
 
-function M.detect(triple)
+local function file_exists(path)
+  local handle = io.open(path, "rb")
+  if not handle then return false end
+  handle:close()
+  return true
+end
+
+-- PowerShell 7, by absolute path. A bare "pwsh" is resolved against the PATH
+-- wezterm-gui inherited, and that is whatever Explorer had when the shortcut
+-- was clicked: on this machine it does not include PowerShell 7, and every
+-- background_child_process call failed with "program not found" -- 18,879
+-- times in one five-day log, with the git and load segments never drawn. The
+-- interactive shell had the same fault, which is what local.lua's absolute
+-- default_prog was papering over.
+--
+-- The installer locations come first because they do not depend on PATH at
+-- all; PATH is still walked afterwards, since it is what a non-standard install
+-- relies on. Windows PowerShell 5.1 is deliberately not a fallback: its `>`
+-- writes UTF-16, which the sample parsers would read as noise.
+function M.find_pwsh(exists, getenv)
+  exists = exists or file_exists
+  getenv = getenv or os.getenv
+
+  local candidates = {}
+  local program_files = getenv("ProgramFiles")
+  if program_files then
+    table.insert(candidates, program_files .. "\\PowerShell\\7\\pwsh.exe")
+    table.insert(candidates, program_files .. "\\PowerShell\\7-preview\\pwsh.exe")
+  end
+  local home = getenv("USERPROFILE")
+  if home then
+    table.insert(candidates, home .. "\\scoop\\apps\\pwsh\\current\\pwsh.exe")
+  end
+  for dir in (getenv("PATH") or ""):gmatch("[^;]+") do
+    table.insert(candidates, (dir:gsub("[\\/]+$", "")) .. "\\pwsh.exe")
+  end
+
+  for _, path in ipairs(candidates) do
+    if exists(path) then return path end
+  end
+  return "pwsh"
+end
+
+-- `exists` and `getenv` are only ever passed by the specs; the real config
+-- probes the disk and its own environment.
+function M.detect(triple, exists, getenv)
   local home = env("HOME", env("USERPROFILE", "."))
 
   if triple:find("windows", 1, true) then
+    local pwsh = M.find_pwsh(exists, getenv)
     return {
       os = "windows",
-      default_prog = { "pwsh", "-NoLogo" },
+      default_prog = { pwsh, "-NoLogo" },
       mod_primary = "CTRL|SHIFT",
       temp_dir = env("TEMP", home),
       nvim_config_dir = env("LOCALAPPDATA", home) .. "\\nvim",
-      shell_cmd = function(command) return M.shell_cmd("windows", command) end,
+      shell_cmd = function(command) return M.shell_cmd("windows", command, pwsh) end,
       -- No backdrop on Windows. win32_system_backdrop = "Acrylic" hands the
       -- window to DWM, which then blurs everything behind it on every frame --
       -- and the effect only shows through a transparent window background, so
