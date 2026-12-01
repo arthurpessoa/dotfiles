@@ -146,9 +146,14 @@ end
 -- keeps the URL's leading slash: "/C:/Projects/x". git rejects that outright,
 -- so drop the slash when a drive letter follows it. The pattern cannot match a
 -- POSIX path, so this is not an OS branch.
+--
+-- The call is guarded: tabline can still hand over a pane that has just
+-- closed, and get_current_working_dir then raises "pane id N not found in
+-- mux", which used to abort the whole status update.
 local function pane_cwd(pane)
-  local url = pane and pane:get_current_working_dir()
-  local path = url and url.file_path or nil
+  if not pane then return nil end
+  local ok, url = pcall(function() return pane:get_current_working_dir() end)
+  local path = ok and url and url.file_path or nil
   if not path then return nil end
   return (path:gsub("^/(%a:)", "%1"))
 end

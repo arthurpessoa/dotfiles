@@ -326,3 +326,17 @@ describe("bar load sample", function()
     assert_true(#spawned("pwsh") > 0, "never fell back to the per-sample process")
   end)
 end)
+
+describe("bar git segment on a pane that has gone", function()
+  -- The log had "pane id 7 not found in mux" raised from
+  -- get_current_working_dir: tabline can still hold a pane that has just
+  -- closed, and the error aborted the whole status update.
+  it("renders nothing instead of raising", function()
+    wezterm.__reset()
+    local render = apply_with(windows()).sections.tabline_c[1]
+    local gone = { get_current_working_dir = function() error("pane id 7 not found in mux") end }
+    local ok, result = pcall(render, { is_focused = function() return true end }, gone)
+    assert_true(ok, tostring(result))
+    assert_eq(result, "")
+  end)
+end)
