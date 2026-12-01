@@ -6,7 +6,8 @@
 # GiB, and the Unix time the sample was taken. The config reads that last line
 # to tell a live sampler from a dead one, and starts a new one when it is stale.
 #
-# It exits on its own once the wezterm-gui process it was started for is gone.
+# Only one runs at a time (see the mutex below), and it exits on its own once
+# the wezterm-gui process it was started for is gone.
 # The name is checked as well as the pid, so a pid reused by another program
 # after WezTerm exits does not keep it alive.
 
@@ -17,6 +18,23 @@ param(
 )
 
 $culture = [System.Globalization.CultureInfo]::InvariantCulture
+
+# One sampler per Windows session, whoever started it. The config starts a new
+# one whenever the last sample on disk looks stale -- after the machine wakes
+# from sleep, when a write was skipped, when the system was too loaded to
+# sample in time -- and the old one is usually still alive at that point. Each
+# of those used to leave one more pwsh running for as long as WezTerm did; now
+# the newcomer sees the mutex held and leaves at once. The OS releases the
+# mutex when its holder exits, however it exits, so the next one can take it.
+$mutex = [System.Threading.Mutex]::new($false, 'Local\wezterm-sysinfo')
+$owned = $false
+try {
+    $owned = $mutex.WaitOne(0)
+} catch [System.Threading.AbandonedMutexException] {
+    # The previous holder died without releasing it; the mutex is ours now.
+    $owned = $true
+}
+if (-not $owned) { exit 0 }
 
 function Test-Parent {
     $process = Get-Process -Id $Parent -ErrorAction SilentlyContinue
