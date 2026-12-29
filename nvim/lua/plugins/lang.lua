@@ -54,6 +54,14 @@ return {
     },
   },
 
+  -- The markdown extra installs a prebuilt binary asynchronously, which lazy
+  -- does not wait for, so it can be left half built. A shell build is awaited,
+  -- and the frozen lockfile keeps the plugin checkout clean for updates.
+  {
+    "iamcco/markdown-preview.nvim",
+    build = "cd app && npx --yes yarn install --frozen-lockfile",
+  },
+
   -- lang.kotlin defines a `kotlin` dap adapter but its mason list has only
   -- ktlint, so the adapter has nothing to run.
   {
